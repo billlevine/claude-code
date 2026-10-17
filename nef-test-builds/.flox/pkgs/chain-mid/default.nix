@@ -1,7 +1,7 @@
 { runCommand, bash, coreutils, gnused, catalogs }:
 let
   pname = "chain-mid";
-  version = "1";
+  version = "2";
   dependencies = [
     catalogs.billlevine.chain-leaf
   ];
