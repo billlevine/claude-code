@@ -341,3 +341,108 @@ Inspect a particular published version in an environment you can keep or remove:
 ```sh
 RUN_DIR=seed-runs/inspect-leaf ./nef try diamond-leaf 2
 ```
+
+## Preview publisher sanity check
+
+`preview-sanity.py` builds and publishes small existing packages to preview,
+verifies the egress closure, then republishes and checks that egress objects
+retain their versions and metadata. For requests submitted by the CLI, it
+requires server-side completion and a successful catalog callback in
+CloudWatch. It selects preview service URLs for its child CLI commands and
+checks AWS account `299504427981`, the running task revision, and the
+server-side-copy flag before publishing.
+
+Run with Python 3.9+, Bash, AWS CLI, Flox, Nix 2.34+, and `zstd` on `PATH`.
+AWS authentication uses the FloxHub checkout's `share/aws_auth.sh` and its
+usual SSO environment. For example, from an activated FloxHub development
+environment, set `NEF_PROJECT` to this directory and `FLOXHUB_REPO` to that
+checkout, then run:
+
+```sh
+python3 "$NEF_PROJECT/preview-sanity.py" --dry-run chain-leaf
+python3 "$NEF_PROJECT/preview-sanity.py" --floxhub-dir "$FLOXHUB_REPO" \
+  chain-leaf
+```
+
+Use `--project-dir` when the script is in a separate worktree and the
+package source is in the original clean checkout. Publishing still needs
+committed source available at its remote. The script does not edit package
+versions or project locks. Other selected packages must have their catalog
+dependencies published already.
+
+For read-only checks:
+
+```sh
+python3 "$NEF_PROJECT/preview-sanity.py" --floxhub-dir "$FLOXHUB_REPO" \
+  --check-only
+python3 "$NEF_PROJECT/preview-sanity.py" --floxhub-dir "$FLOXHUB_REPO" \
+  --verify-only --store-path /nix/store/HASH-package-version
+```
+
+Replace the illustrative store path with an actual published path.
+Evidence goes into a new ignored `seed-runs/` directory, including
+`summary.json`, deployment identity, publish logs, CloudWatch events, and
+per-closure metadata. Successful runs remove downloaded NAR payloads.
+The default limit is 128 MiB of compressed data and 512 MiB uncompressed
+per closure. `--timeout`, `--max-download-mib`, and `--run-dir` adjust the
+bounds and capture destination; `--help` lists all options.
+
+The result distinguishes missing paths reported by the publisher from NAR
+objects absent before the run. A warm republish can pass with zero new
+objects. Add `--require-new-copy` to require a new NAR object, using a new
+committed build prepared separately.
+
+The CLI can skip identical publishes before contacting the publisher.
+Those attempts report `SKIP` for publisher coverage and still check egress
+integrity and preservation. The summary records CLI duplicate guards and
+observed server-side completions separately. It cannot exercise publisher
+deduplication when the CLI blocks the repeat request.
+
+The default mode checks every referenced narinfo and NAR, compressed
+`FileHash`/`FileSize`, uncompressed `NarHash`/`NarSize`, preview signature
+presence, and preservation across republishing. It does not verify
+signatures cryptographically or install into an empty Nix store.
+Concurrency, interrupted tasks, and streaming comparison are outside this
+check.
+
+### Opt-in multipart copy
+
+The explicit `--multipart` mode selects `preview-multipart` alone and raises
+the compressed closure limit to 256 MiB. Its expression lives at
+`.flox/pkgs/preview-multipart.nix`, outside the `*/default.nix` scan used by
+`seed.sh` and `nef`, so their default package sets remain small.
+It generates a deterministic 128 MiB AES counter stream and a version
+marker. The payload checksum stays fixed when the package version changes;
+the marker makes a new version produce a different NAR object.
+
+Commit the fixture source and make its revision available at the remote
+before running this mode. The selected `--project-dir` must contain that
+fixture.
+
+```sh
+python3 "$NEF_PROJECT/preview-sanity.py" --floxhub-dir "$FLOXHUB_REPO" \
+  --multipart --timeout 600
+```
+
+A passing multipart row requires a fresh server-side copy whose compressed
+root NAR exceeds 64 MiB, S3 `PartsCount` of at least two, and matching SHA256
+for the actual ingress and egress compressed bytes. An ETag is not used as
+a checksum. The script fetches the preview store's public signing keys from
+the authenticated catalog API, copies the closure from authenticated
+preview S3 into an empty `local?root=...` Nix store, and recursively verifies
+its signatures and contents. It also checks the installed payload's size
+and fixed SHA256. The isolated store remains under the run's evidence
+directory for inspection; the host Nix store is not the installation
+target.
+
+A CLI duplicate guard or a previously existing root NAR reports multipart
+coverage as skipped and exits unsuccessfully. For another fresh multipart
+run, bump the fixture's `version`, commit it, and push that revision first.
+The script never changes versions itself. Tokens and returned S3
+credentials are not written to the evidence directory.
+
+The script's tests run without AWS or publishing:
+
+```sh
+python3 -m unittest discover -s "$NEF_PROJECT/tests" -v
+```

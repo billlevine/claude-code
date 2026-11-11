@@ -1,3 +1,4 @@
 result*
 seed-runs/
 .flox/catalog.lock
+__pycache__/
